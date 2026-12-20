@@ -49,6 +49,20 @@ const M = (() => {
     return c == null ? 5000 : c;
   }
 
+  // 編輯距離（Levenshtein）
+  function dist(a, b) {
+    a = String(a); b = String(b);
+    if (Math.abs(a.length - b.length) > 2) return 99;
+    let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = [i];
+      for (let j = 1; j <= b.length; j++)
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+    return prev[b.length];
+  }
+
   function build(all) {
     const shots = [...all].sort((a, b) => (a.added || 0) - (b.added || 0));
     const orders = new Map(), loosePay = [], other = [], dups = [], seenPay = new Set(), pend = [];
@@ -69,6 +83,22 @@ const M = (() => {
         else if (s.link) { const o = get(s.link); o.pays.push(s); o.conf = 'manual'; }
         else pend.push(s);
       } else other.push(s);
+    }
+    // 收貨截圖嘅訂單號可能讀錯一兩個數字（例如漏咗一個 6）：
+    // 搵唔到訂購截圖嘅，就搵相差最多 2 個字元、而且唯一最接近嘅訂單
+    const real = [...orders.values()].filter(o => o.order);
+    for (const stub of [...orders.values()]) {
+      if (stub.order || stub.pays.length || !stub.recvs.length) continue;
+      let best = null, bestD = 3, tie = false;
+      for (const o of real) {
+        const d = dist(stub.no, o.no);
+        if (d < bestD) { best = o; bestD = d; tie = false; }
+        else if (d === bestD) tie = true;
+      }
+      if (!best || tie) continue;
+      best.recvs.push(...stub.recvs);
+      best.recvFuzzy = [...(best.recvFuzzy || []), stub.no];
+      orders.delete(stub.no);
     }
     const pairs = [];
     for (const p of pend) {
@@ -101,6 +131,6 @@ const M = (() => {
     return { list, loosePay, other, dups };
   }
 
-  return { P, fmt, num, normNo, payTimeOf, score, build, z };
+  return { P, fmt, num, normNo, payTimeOf, score, build, dist, z };
 })();
 if (typeof module !== 'undefined') module.exports = M;

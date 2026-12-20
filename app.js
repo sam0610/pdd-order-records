@@ -131,7 +131,7 @@ kind 類型：
 欄位（截圖上睇唔到就填 null，絕對唔好估）：
 {
  "kind": "order" | "pay" | "recv" | "other",
- "orderNo": "訂單號或訂單編號，原樣保留連字號，例如 261201-012345678900634",
+ "orderNo": "訂單號或訂單編號，原樣保留連字號，例如 261201-012345678900634。拼多多訂單號格式係 6 位數字、連字號、15 位數字；請逐個數字核對，特別留意連續相同嘅數字（例如 66、88）唔好漏",
  "orderTime": "下單時間 YYYY-MM-DD HH:mm:ss",
  "status": "頁面頂部狀態文字，例如 拼团中、待发货",
  "shop": "店舖名",
@@ -291,7 +291,7 @@ function pass(o, f) {
   if (f === 'nopay') return !o.pays.length;
   if (f === 'wait') return !o.received;
   if (f === 'done') return o.pays.length && o.received;
-  if (f === 'check') return o.conf === 'check' || !o.order;
+  if (f === 'check') return o.conf === 'check' || !o.order || !!o.recvFuzzy;
   return true;
 }
 const thumb = (s, label) => s
@@ -308,7 +308,8 @@ function recvTag(o) {
   const r = o.recv;
   if (!r) return `<div class="tag no"><b>未有收貨記錄</b></div>`;
   const f = r.f || {};
-  return `<div class="tag ${o.received ? 'ok' : 'mid'}"><b>${esc(o.received ? '已收貨' : (f.recvStatus || '運送中'))}</b>${esc([fmt(P(f.eventTime)), f.pickupCode ? '取件碼 ' + f.pickupCode : ''].filter(Boolean).join(' · '))}</div>`;
+  const fuzzy = o.recvFuzzy ? o.recvs.filter(s => normNo(s.f?.orderNo) !== o.no) : [];
+  return `<div class="tag ${o.received && !fuzzy.length ? 'ok' : 'mid'}"><b>${esc(o.received ? '已收貨' : (f.recvStatus || '運送中'))}${fuzzy.length ? ' · 請核對' : ''}</b>${esc([fmt(P(f.eventTime)), f.pickupCode ? '取件碼 ' + f.pickupCode : ''].filter(Boolean).join(' · '))}${fuzzy.map(s => `<br>收貨圖讀到 ${esc(normNo(s.f?.orderNo))}，同呢張單差一兩個數字 <button class="mini" data-fixno="${esc(s.id)}" data-no="${esc(o.no)}">確認係呢張單</button>`).join('')}</div>`;
 }
 function card(o) {
   const f = o.order?.f || {}, rf = o.recv?.f || {}, pf = o.pays[0]?.f || {};
@@ -545,9 +546,13 @@ addEventListener('dragleave', e => { if (!e.relatedTarget) dz.classList.remove('
 addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('on'); addFiles(e.dataTransfer?.files || []); });
 addEventListener('paste', e => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) addFiles(fs); });
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-f],[data-open],[data-retry],[data-clearq],[data-settings]');
+  const t = e.target.closest('[data-f],[data-open],[data-retry],[data-clearq],[data-settings],[data-fixno]');
   if (!t) return;
-  if (t.dataset.f) { st.filter = t.dataset.f; render(); }
+  if (t.dataset.fixno) {
+    const s = st.shots.get(t.dataset.fixno);
+    if (s) patch(s.id, { f: { ...s.f, orderNo: t.dataset.no } }).then(() => toast('已更正收貨圖訂單號')).catch(x => toast('儲存失敗：' + errMsg(x)));
+  }
+  else if (t.dataset.f) { st.filter = t.dataset.f; render(); }
   else if (t.dataset.open) openShot(t.dataset.open);
   else if (t.dataset.retry) { const q = st.queue.find(x => x.id === t.dataset.retry); if (q) { q.err = 0; q.state = '等候中'; renderQ(); pump(); } }
   else if ('clearq' in t.dataset) { st.queue = []; renderQ(); }
