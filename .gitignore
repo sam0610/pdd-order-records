@@ -1,0 +1,8 @@
+.DS_Store
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.json
+!package.json
+.env

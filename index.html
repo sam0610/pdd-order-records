@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>拼多多訂單記錄</title>
+<meta name="description" content="上載拼多多訂購、AlipayHK 支付及物流收貨截圖，用 Gemini 讀出訂單號和金額並喺圖上標示，自動配對支付同收貨。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@800&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div>
+      <div class="top"><h1>拼多多訂單記錄</h1><button id="setBtn" class="ghost" aria-label="設定 Gemini API">設定</button></div>
+      <p>上載截圖，Gemini 會讀出訂單號同金額，喺圖上標示出嚟，再自動配對支付及收貨。</p>
+      <p class="legend"><mark class="k-no">訂單號</mark><mark class="k-amt">金額</mark> 截圖上嘅標示顏色</p>
+    </div>
+    <label class="drop" id="drop">
+      <input type="file" id="file" accept="image/*" multiple>
+      <div class="slots">
+        <div class="slot"><svg viewBox="0 0 48 48" fill="none" stroke="#ff4a1c" stroke-width="3" stroke-linejoin="round"><path d="M10 16h28l-3 24H13z"/><path d="M18 16a6 6 0 0 1 12 0"/></svg><b>訂購</b><span>拼多多訂單詳情</span></div>
+        <div class="slot"><svg viewBox="0 0 48 48" fill="none" stroke="#1677ff" stroke-width="3" stroke-linejoin="round"><rect x="7" y="12" width="34" height="24" rx="4"/><path d="M7 20h34M13 29h8"/></svg><b>支付</b><span>AlipayHK 付款結果</span></div>
+        <div class="slot"><svg viewBox="0 0 48 48" fill="none" stroke="#0b9b55" stroke-width="3" stroke-linejoin="round"><path d="M8 17l16-8 16 8v16l-16 8-16-8z"/><path d="M8 17l16 8 16-8M24 25v16"/></svg><b>收貨</b><span>物流／取件頁</span></div>
+      </div>
+      <div class="cta"><strong>拖放截圖到這裡，或</strong><em>選擇截圖</em></div>
+      <small>三種截圖可以一次過揀，次序不拘；亦可以直接貼上（⌘V）。</small>
+    </label>
+  </div>
+</header>
+<div class="banner" id="banner"></div>
+<div class="wrap"><div id="queue"></div></div>
+<div class="stats" id="stats"></div>
+<main class="wrap">
+  <div class="bar">
+    <div class="chips" id="chips"></div>
+    <div class="tools">
+      <button id="copy">複製表格</button>
+      <button id="csv">下載 CSV</button>
+      <button id="zip">下載標示圖 ZIP</button>
+      <button id="more" aria-haspopup="dialog">備份／還原</button>
+    </div>
+  </div>
+  <div id="list"></div>
+  <section class="extra" id="loosePay"></section>
+  <section class="extra" id="looseOther"></section>
+</main>
+<footer><div class="wrap">
+  <p>配對規則：收貨截圖用訂單編號對應；支付截圖用人民幣金額加時間（交易時間或狀態列時鐘）搵最接近嘅訂單。黃色「請核對」代表只靠金額配對，可以撳截圖手動更改。</p>
+  <p>截圖同記錄只存喺呢部機嘅瀏覽器（IndexedDB），唔會上傳去任何伺服器；只有辨認時會將截圖傳送去 Google Gemini API。</p>
+</div></footer>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status"></div>
+<script src="match.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
