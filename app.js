@@ -321,7 +321,7 @@ function card(o) {
       <div class="meta">${esc(meta)}</div>
       <div class="meta">訂單號 <mark>${esc(o.no)}</mark>${o.time ? ' · 下單 ' + esc(fmt(o.time)) : ''}${rf.trackingNo ? ' · ' + esc((rf.courier ? rf.courier + ' ' : '') + rf.trackingNo) : ''}</div>
       <div class="tags">${payTag(o)}${recvTag(o)}</div></div>
-    <div class="amt"><div class="big">¥${esc(m2(num(f.cny)))}</div><span>${pf.hkd != null ? 'HKD ' + esc(m2(num(pf.hkd))) : '&nbsp;'}</span></div>
+    <div class="amt"><div class="big">¥${esc(m2(num(f.cny)))}</div><span>${pf.hkd != null ? 'HKD ' + esc(m2(num(pf.hkd))) : '&nbsp;'}</span><button class="mini pdf1" data-pdf="${esc(o.no)}" aria-label="輸出 ${esc(o.no)} 嘅 PDF 報告">PDF</button></div>
   </article>`;
 }
 function orderOptions(sel, cny) {
@@ -358,6 +358,8 @@ function render() {
   $('#looseOther').innerHTML = odd.length ? `<h2>要處理嘅截圖</h2><p>撳截圖可以修改讀到嘅資料、重新辨認或者刪除。</p><div class="loose">${odd.map(([s, why]) => `<div class="lrow">${thumb(s, KIND[s.kind] || '其他')}<div><b>${esc(why)}</b><div class="meta">${esc(s.name || '')}</div></div><div class="act"><button data-open="${esc(s.id)}">處理</button></div></div>`).join('')}</div>` : '';
   const has = L.length > 0;
   for (const b of ['#copy', '#csv', '#zip']) $(b).disabled = !has;
+  const pb = $('#pdf');
+  if (!pb.textContent.startsWith('製作中')) { pb.disabled = !shown.length; pb.textContent = st.filter === 'all' ? `PDF 報告（${shown.length} 張）` : `PDF 報告：${FILTERS.find(([k]) => k === st.filter)[1]}（${shown.length} 張）`; }
 }
 
 /* ---------- export ---------- */
@@ -408,6 +410,158 @@ $('#zip').addEventListener('click', async e => {
   } catch (x) { toast('匯出失敗：' + errMsg(x)); }
   btn.textContent = label; btn.disabled = false;
 });
+
+/* ---------- PDF 報告：每張訂單一版（A4） ---------- */
+// 用 canvas 畫每一版（系統中文字型），再放入 jsPDF，唔使嵌入中文字型
+const RFONT = '"PingFang HK","PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif';
+const RC = { red: '#ff4a1c', ink: '#111', mute: '#6b6460', line: '#e6e1dd', soft: '#f6f3f1', ok: '#0b7a43', okbg: '#e4f5ec', mid: '#9a5b00', midbg: '#fff2dc', no: '#d1330c', nobg: '#fde8e2', hl: '#ffd400' };
+function wrapText(g, text, maxW) {
+  const lines = []; let line = '';
+  for (const ch of String(text ?? '')) {
+    if (ch === '\n') { lines.push(line); line = ''; continue; }
+    const t = line + ch;
+    if (g.measureText(t).width > maxW && line) { lines.push(line); line = ch; } else line = t;
+  }
+  if (line || !lines.length) lines.push(line);
+  return lines;
+}
+function chip(g, x, y, text, bg, fg) {
+  g.font = `600 24px ${RFONT}`;
+  const w = g.measureText(text).width + 32;
+  g.fillStyle = bg; roundRect(g, x, y, w, 46, 10); g.fill();
+  g.fillStyle = fg; g.fillText(text, x + 16, y + 32);
+  return w;
+}
+function roundRect(g, x, y, w, h, r) {
+  g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+}
+function reportCols(o) {
+  const f = o.order?.f || {}, p = o.pays[0], pf = p?.f || {}, r = o.recv?.f || {};
+  const pt = p ? payTimeOf(p) : NaN;
+  const fuzzy = o.recvFuzzy ? o.recvs.filter(s => normNo(s.f?.orderNo) !== o.no).map(s => normNo(s.f?.orderNo)) : [];
+  return [
+    { title: '訂購', shot: o.order, state: o.order ? ['已有截圖', 'ok'] : ['未有截圖', 'no'], rows: [
+      ['下單時間', o.time ? fmt(o.time) : ''], ['實付 (CNY)', num(f.cny) != null ? '¥' + m2(num(f.cny)) : ''],
+      ['單價 × 數量', [f.unitPrice != null ? '¥' + f.unitPrice : '', f.qty ? '× ' + f.qty : ''].filter(Boolean).join(' ')],
+      ['訂單狀態', f.status], ['規格', f.spec]] },
+    { title: '支付', shot: p, state: p ? [o.conf === 'check' ? '已支付 · 請核對' : '已支付', o.conf === 'check' ? 'mid' : 'ok'] : ['未配對支付', 'no'], rows: [
+      ['支付金額 (HKD)', num(pf.hkd) != null ? 'HKD ' + m2(num(pf.hkd)) : ''], ['人民幣 (CNY)', num(pf.cny) != null ? '¥' + m2(num(pf.cny)) : ''],
+      ['匯率', pf.rate != null ? '1 CNY = ' + pf.rate + ' HKD' : ''],
+      ['支付時間', p ? (Number.isFinite(pt) ? fmt(pt) : (pf.clock ? '狀態列 ' + pf.clock + '（截圖冇日期）' : '')) : ''],
+      ['付款方式', pf.payMethod], ['交易號碼', pf.txnNo],
+      ['配對方式', p ? ({ auto: '自動（金額＋時間）', check: '只靠金額，請核對', manual: '手動' }[o.conf] || '') : '']] },
+    { title: '收貨', shot: o.recv, state: o.recv ? [(o.received ? '已收貨' : (r.recvStatus || '運送中')) + (fuzzy.length ? ' · 請核對' : ''), o.received && !fuzzy.length ? 'ok' : 'mid'] : ['未有收貨記錄', 'no'], rows: [
+      ['物流狀態', r.recvStatus], ['物流時間', fmt(P(r.eventTime))], ['取件碼', r.pickupCode], ['快遞', r.courier], ['物流單號', r.trackingNo],
+      ['收貨圖讀到嘅訂單號', fuzzy.join('、')]] }
+  ];
+}
+async function reportPage(o, idx, total) {
+  const W = 1240, H = 1754, M = 64, GAP = 28;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  g.textBaseline = 'alphabetic';
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+  const f = o.order?.f || {}, pf = o.pays[0]?.f || {};
+  // 頁頭
+  g.fillStyle = RC.red; g.fillRect(0, 0, W, 132);
+  g.fillStyle = '#fff'; g.font = `800 42px ${RFONT}`; g.fillText('拼多多訂單報告', M, 74);
+  g.font = `400 22px ${RFONT}`; g.fillText('製作日期 ' + fmt(Date.now()), M, 110);
+  g.textAlign = 'right'; g.fillText(`第 ${idx} / ${total} 張`, W - M, 110); g.textAlign = 'left';
+  // 訂單號（黃色標示）同金額
+  let y = 186;
+  g.fillStyle = RC.mute; g.font = `600 22px ${RFONT}`; g.fillText('訂單號', M, y);
+  g.font = `700 38px ${RFONT}`;
+  const nw = g.measureText(o.no).width;
+  g.fillStyle = RC.hl; roundRect(g, M - 8, y + 14, nw + 16, 54, 8); g.fill();
+  g.fillStyle = RC.ink; g.fillText(o.no, M, y + 54);
+  g.textAlign = 'right'; g.fillStyle = RC.ink; g.font = `800 56px ${RFONT}`;
+  g.fillText('¥' + m2(num(f.cny)), W - M, y + 50);
+  g.fillStyle = RC.mute; g.font = `400 24px ${RFONT}`;
+  if (pf.hkd != null) g.fillText('已付 HKD ' + m2(num(pf.hkd)), W - M, y + 88);
+  g.textAlign = 'left';
+  // 商品
+  y += 120;
+  g.fillStyle = RC.ink; g.font = `700 30px ${RFONT}`;
+  for (const ln of wrapText(g, f.product || (o.order ? '（讀唔到商品名）' : '未有訂購截圖'), W - 2 * M).slice(0, 2)) { g.fillText(ln, M, y); y += 40; }
+  g.fillStyle = RC.mute; g.font = `400 24px ${RFONT}`;
+  const sub = [f.shop, f.spec, f.qty ? '× ' + f.qty : ''].filter(Boolean).join(' · ');
+  if (sub) { g.fillText(sub, M, y); y += 20; }
+  // 三欄：訂購／支付／收貨
+  y += 28;
+  const cols = reportCols(o), cw = (W - 2 * M - 2 * GAP) / 3;
+  const tone = { ok: [RC.okbg, RC.ok], mid: [RC.midbg, RC.mid], no: [RC.nobg, RC.no] };
+  let maxY = y;
+  cols.forEach((col, i) => {
+    const x = M + i * (cw + GAP);
+    let cy = y;
+    const [bg, fg] = tone[col.state[1]];
+    g.fillStyle = bg; roundRect(g, x, cy, cw, 74, 12); g.fill();
+    g.fillStyle = fg; g.font = `800 30px ${RFONT}`; g.fillText(col.title, x + 18, cy + 34);
+    g.font = `600 21px ${RFONT}`; g.fillText(col.state[0], x + 18, cy + 62);
+    cy += 98;
+    for (const [label, val] of col.rows) {
+      if (val == null || val === '') continue;
+      g.fillStyle = RC.mute; g.font = `400 18px ${RFONT}`; g.fillText(label, x, cy); cy += 28;
+      g.fillStyle = RC.ink; g.font = `600 21px ${RFONT}`;
+      for (const ln of wrapText(g, val, cw).slice(0, 3)) { g.fillText(ln, x, cy); cy += 28; }
+      cy += 12;
+    }
+    maxY = Math.max(maxY, cy);
+  });
+  // 三張標示圖，頂部對齊
+  const iy = maxY + 8, availH = H - 96 - iy;
+  for (let i = 0; i < 3; i++) {
+    const x = M + i * (cw + GAP), s = cols[i].shot;
+    g.strokeStyle = RC.line; g.lineWidth = 2;
+    if (!s?.blob) {
+      g.fillStyle = RC.soft; roundRect(g, x, iy, cw, Math.min(availH, cw * 2), 12); g.fill();
+      g.fillStyle = RC.mute; g.font = `600 24px ${RFONT}`; g.textAlign = 'center';
+      g.fillText('未有' + cols[i].title + '截圖', x + cw / 2, iy + Math.min(availH, cw * 2) / 2); g.textAlign = 'left';
+      continue;
+    }
+    const bmp = await createImageBitmap(await annotated(s));
+    const k = cw / bmp.width, dh = Math.min(bmp.height * k, availH);
+    g.save(); roundRect(g, x, iy, cw, dh, 12); g.clip();
+    g.drawImage(bmp, 0, 0, bmp.width, dh / k, x, iy, cw, dh);
+    g.restore();
+    roundRect(g, x, iy, cw, dh, 12); g.stroke();
+    bmp.close?.();
+  }
+  // 頁尾
+  g.fillStyle = RC.mute; g.font = `400 18px ${RFONT}`;
+  g.fillText('截圖標示：黃框 = 訂單號，紅框 = 金額。資料由 Gemini 從截圖讀出，請以原圖為準。', M, H - 48);
+  return c;
+}
+async function exportPDF(orders, filename, onProgress) {
+  if (!orders.length) { toast('冇訂單可以輸出'); return; }
+  if (!window.jspdf) await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+  const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', compress: true });
+  for (let i = 0; i < orders.length; i++) {
+    onProgress?.(i + 1, orders.length);
+    const c = await reportPage(orders[i], i + 1, orders.length);
+    if (i) pdf.addPage();
+    pdf.addImage(c.toDataURL('image/jpeg', 0.88), 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+  }
+  download(pdf.output('blob'), filename);
+}
+$('#pdf').addEventListener('click', async e => {
+  const btn = e.currentTarget, label = btn.textContent;
+  const list = (st.view?.list || []).filter(o => pass(o, st.filter));
+  btn.disabled = true;
+  try {
+    const tag = st.filter === 'all' ? '' : '-' + (FILTERS.find(([k]) => k === st.filter)?.[1] || '');
+    await exportPDF(list, `拼多多訂單報告${tag}-${today()}.pdf`, (i, n) => { btn.textContent = `製作中 ${i}/${n}`; });
+  } catch (x) { toast('PDF 輸出失敗：' + errMsg(x)); }
+  btn.textContent = label; btn.disabled = false;
+});
+async function exportOnePDF(no, btn) {
+  const o = st.view?.list.find(x => x.no === no);
+  if (!o) return;
+  const label = btn.textContent; btn.disabled = true; btn.textContent = '製作中…';
+  try { await exportPDF([o], `訂單報告-${no}.pdf`); } catch (x) { toast('PDF 輸出失敗：' + errMsg(x)); }
+  btn.textContent = label; btn.disabled = false;
+}
 
 /* ---------- dialogs ---------- */
 const dlg = $('#dlg');
@@ -546,8 +700,9 @@ addEventListener('dragleave', e => { if (!e.relatedTarget) dz.classList.remove('
 addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('on'); addFiles(e.dataTransfer?.files || []); });
 addEventListener('paste', e => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) addFiles(fs); });
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-f],[data-open],[data-retry],[data-clearq],[data-settings],[data-fixno]');
+  const t = e.target.closest('[data-f],[data-open],[data-retry],[data-clearq],[data-settings],[data-fixno],[data-pdf]');
   if (!t) return;
+  if (t.dataset.pdf) { exportOnePDF(t.dataset.pdf, t); return; }
   if (t.dataset.fixno) {
     const s = st.shots.get(t.dataset.fixno);
     if (s) patch(s.id, { f: { ...s.f, orderNo: t.dataset.no } }).then(() => toast('已更正收貨圖訂單號')).catch(x => toast('儲存失敗：' + errMsg(x)));

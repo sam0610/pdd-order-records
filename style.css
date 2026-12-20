@@ -100,3 +100,5 @@ footer{border-top:1px solid var(--line);color:var(--mute);font-size:13px;padding
 #toast.on{opacity:1}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 .tag .mini{min-height:32px;padding:0 10px;margin-top:6px;font-size:13px;background:var(--mid);color:var(--bg)}
+.amt .pdf1{display:inline-flex;align-items:center;margin-top:8px;min-height:36px;padding:0 14px;font-size:14px;border-radius:8px;background:var(--soft)}
+@media(max-width:640px){.amt .pdf1{margin:0 0 0 auto}}
