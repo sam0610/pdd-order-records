@@ -102,3 +102,8 @@ footer{border-top:1px solid var(--line);color:var(--mute);font-size:13px;padding
 .tag .mini{min-height:32px;padding:0 10px;margin-top:6px;font-size:13px;background:var(--mid);color:var(--bg)}
 .amt .pdf1{display:inline-flex;align-items:center;margin-top:8px;min-height:36px;padding:0 14px;font-size:14px;border-radius:8px;background:var(--soft)}
 @media(max-width:640px){.amt .pdf1{margin:0 0 0 auto}}
+.flash{animation:flash 2s ease-out}
+@keyframes flash{0%,55%{box-shadow:0 0 0 4px var(--red)}100%{box-shadow:0 0 0 0 transparent}}
+.note.where{margin:-4px 0 12px;font-size:14px}
+.note.where b{color:var(--ink)}
+@media(prefers-reduced-motion:reduce){.flash{animation:none;box-shadow:0 0 0 4px var(--red)}}

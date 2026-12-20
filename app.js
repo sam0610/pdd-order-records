@@ -244,9 +244,27 @@ async function shrink(file) {
   bmp.close?.();
   return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('壓縮失敗')), 'image/jpeg', 0.88));
 }
+// 呢張截圖而家喺邊：屬於邊張訂單，定係未配對／要處理
+function whereIs(id) {
+  const v = st.view || build(st.shots.values());
+  for (const o of v.list)
+    if (o.order?.id === id || o.pays.some(p => p.id === id) || o.recvs.some(r => r.id === id)) return '訂單 ' + o.no;
+  if (v.loosePay.some(p => p.id === id)) return '未配對嘅支付';
+  return '要處理嘅截圖';
+}
+function locate(id) {
+  let el = document.querySelector(`[data-open="${CSS.escape(id)}"]`);
+  if (!el && st.filter !== 'all') { st.filter = 'all'; render(); el = document.querySelector(`[data-open="${CSS.escape(id)}"]`); }
+  const box = el?.closest('.card,.lrow');
+  if (box) {
+    box.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    box.classList.remove('flash'); void box.offsetWidth; box.classList.add('flash');
+  }
+  openShot(id);
+}
 function renderQ() {
   const all = st.queue;
-  $('#queue').innerHTML = all.map(q => `<div class="q ${q.err ? 'err' : q.done ? 'done' : ''}"><span class="n">${esc(q.name)}</span><span class="s">${esc(q.state)}</span>${q.err ? `<button data-retry="${q.id}">重試</button>` : ''}</div>`).join('') +
+  $('#queue').innerHTML = all.map(q => `<div class="q ${q.err ? 'err' : q.done ? 'done' : ''}"><span class="n">${esc(q.name)}</span><span class="s">${esc(q.state)}</span>${q.err ? `<button data-retry="${q.id}">重試</button>` : ''}${q.dupId && st.shots.has(q.dupId) ? `<button data-locate="${esc(q.dupId)}">睇吓</button>` : ''}</div>`).join('') +
     (all.length && all.every(q => q.done || q.err) ? `<div class="q"><span class="n">處理完成</span><button data-clearq>收起</button></div>` : '');
 }
 let running = 0;
@@ -263,7 +281,7 @@ async function proc(q) {
     q.state = '讀取中'; renderQ();
     const buf = await q.file.arrayBuffer();
     const id = 's' + await hash(buf);
-    if (st.shots.has(id)) { q.state = '已經有呢張，略過'; q.done = 1; return; }
+    if (st.shots.has(id)) { const s = st.shots.get(id); q.dupId = id; q.state = `已經有呢張：${whereIs(id)} 嘅${KIND[s.kind] || '其他'}截圖`; q.done = 1; return; }
     const ft = fileTime(buf);
     const blob = await shrink(q.file);
     q.state = 'Gemini 辨認中…'; renderQ();
@@ -354,8 +372,8 @@ function render() {
     const f = p.f || {}, t = payTimeOf(p);
     return `<div class="lrow">${thumb(p, '支付')}<div><b>HKD ${esc(m2(num(f.hkd)))}</b> · ¥${esc(m2(num(f.cny)))}<div class="meta">${esc([Number.isFinite(t) ? fmt(t) : (f.clock ? '狀態列 ' + f.clock : ''), f.payMethod].filter(Boolean).join(' · '))}</div></div><select data-link="${esc(p.id)}" aria-label="配對到訂單">${orderOptions(p.link, num(f.cny))}</select></div>`;
   }).join('')}</div>` : '';
-  const odd = [...v.other.map(s => [s, s.kind === 'other' ? '認唔到類型' : '讀唔到訂單號']), ...v.dups.map(s => [s, '重複截圖'])];
-  $('#looseOther').innerHTML = odd.length ? `<h2>要處理嘅截圖</h2><p>撳截圖可以修改讀到嘅資料、重新辨認或者刪除。</p><div class="loose">${odd.map(([s, why]) => `<div class="lrow">${thumb(s, KIND[s.kind] || '其他')}<div><b>${esc(why)}</b><div class="meta">${esc(s.name || '')}</div></div><div class="act"><button data-open="${esc(s.id)}">處理</button></div></div>`).join('')}</div>` : '';
+  const odd = [...v.other.map(s => [s, s.kind === 'other' ? '認唔到類型' : '讀唔到訂單號']), ...v.dups.map(s => [s, '重複截圖', v.dupOf[s.id]])];
+  $('#looseOther').innerHTML = odd.length ? `<h2>要處理嘅截圖</h2><p>撳截圖可以修改讀到嘅資料、重新辨認或者刪除。</p><div class="loose">${odd.map(([s, why, orig]) => `<div class="lrow">${thumb(s, KIND[s.kind] || '其他')}<div><b>${esc(why)}</b>${orig ? `<div class="meta">內容同 <b>${esc(whereIs(orig))}</b> 嘅${esc(KIND[st.shots.get(orig)?.kind] || '')}截圖一樣，可以刪除呢張</div>` : ''}<div class="meta">${esc(s.name || '')}</div></div><div class="act">${orig ? `<button data-locate="${esc(orig)}">睇原本嗰張</button> ` : ''}<button data-open="${esc(s.id)}">處理</button></div></div>`).join('')}</div>` : '';
   const has = L.length > 0;
   for (const b of ['#copy', '#csv', '#zip']) $(b).disabled = !has;
   const pb = $('#pdf');
@@ -579,6 +597,7 @@ function openShot(id) {
   dlg.className = '';
   dlg.innerHTML = `<div class="dlg"><div class="pic">${fig(s) || '<div class="empty">冇保存圖片</div>'}</div>
    <div><h2>${esc(KIND[s.kind] || '其他')}截圖</h2>
+    <p class="note where">屬於：<b>${esc(whereIs(id))}</b>${s.added ? ' · 上載於 ' + esc(fmt(s.added)) : ''}</p>
     <div class="fl">
       <label>類型<select id="e_kind">${Object.entries(KIND).map(([k, t]) => `<option value="${k}"${s.kind === k ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
       ${fields.map(([k, l, h]) => `<label class="${h ? 'hl-' + h : ''}">${esc(l)}<input id="e_${k}" value="${esc(f[k] ?? '')}"></label>`).join('')}
@@ -700,8 +719,9 @@ addEventListener('dragleave', e => { if (!e.relatedTarget) dz.classList.remove('
 addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('on'); addFiles(e.dataTransfer?.files || []); });
 addEventListener('paste', e => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) addFiles(fs); });
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-f],[data-open],[data-retry],[data-clearq],[data-settings],[data-fixno],[data-pdf]');
+  const t = e.target.closest('[data-f],[data-open],[data-retry],[data-clearq],[data-settings],[data-fixno],[data-pdf],[data-locate]');
   if (!t) return;
+  if (t.dataset.locate) { locate(t.dataset.locate); return; }
   if (t.dataset.pdf) { exportOnePDF(t.dataset.pdf, t); return; }
   if (t.dataset.fixno) {
     const s = st.shots.get(t.dataset.fixno);

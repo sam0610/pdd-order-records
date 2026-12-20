@@ -65,20 +65,20 @@ const M = (() => {
 
   function build(all) {
     const shots = [...all].sort((a, b) => (a.added || 0) - (b.added || 0));
-    const orders = new Map(), loosePay = [], other = [], dups = [], seenPay = new Set(), pend = [];
+    const orders = new Map(), loosePay = [], other = [], dups = [], seenPay = new Map(), pend = [], dupOf = {};
     const get = no => {
       if (!orders.has(no)) orders.set(no, { no, order: null, pays: [], recvs: [], conf: '' });
       return orders.get(no);
     };
     for (const s of shots) {
       const no = normNo(s.f?.orderNo);
-      if (s.kind === 'order' && no) { const o = get(no); if (o.order) dups.push(s); else o.order = s; }
+      if (s.kind === 'order' && no) { const o = get(no); if (o.order) { dups.push(s); dupOf[s.id] = o.order.id; } else o.order = s; }
       else if (s.kind === 'recv' && no) get(no).recvs.push(s);
       else if (s.kind === 'pay') {
         const f = s.f || {};
         const key = f.txnNo ? 't' + f.txnNo : (f.hkd != null && f.payTime ? 'h' + f.hkd + f.payTime : '');
-        if (key && seenPay.has(key)) { dups.push(s); continue; }
-        if (key) seenPay.add(key);
+        if (key && seenPay.has(key)) { dups.push(s); dupOf[s.id] = seenPay.get(key); continue; }
+        if (key) seenPay.set(key, s.id);
         if (s.link === 'none') loosePay.push(s);
         else if (s.link) { const o = get(s.link); o.pays.push(s); o.conf = 'manual'; }
         else pend.push(s);
@@ -128,7 +128,7 @@ const M = (() => {
       o.time = P(o.order?.f?.orderTime);
       return o;
     }).sort((a, b) => (b.time || 0) - (a.time || 0) || String(b.no).localeCompare(a.no));
-    return { list, loosePay, other, dups };
+    return { list, loosePay, other, dups, dupOf };
   }
 
   return { P, fmt, num, normNo, payTimeOf, score, build, dist, z };
