@@ -15,7 +15,7 @@
     <div>
       <div class="top"><h1>拼多多訂單記錄</h1><button id="setBtn" class="ghost" aria-label="設定 Gemini API">設定</button></div>
       <p>上載截圖，Gemini 會讀出訂單號同金額，喺圖上標示出嚟，再自動配對支付及收貨。</p>
-      <p class="legend"><mark class="k-no">訂單號</mark><mark class="k-amt">金額</mark> 截圖上嘅標示顏色</p>
+      <p class="legend"><mark class="k-no">訂單號</mark><mark class="k-amt">金額</mark><mark class="k-date">日期</mark> 截圖上嘅標示顏色</p>
     </div>
     <label class="drop" id="drop">
       <input type="file" id="file" accept="image/*" multiple>
@@ -43,6 +43,7 @@
       <button id="more" aria-haspopup="dialog">備份／還原</button>
     </div>
   </div>
+  <div id="backfill"></div>
   <div id="list"></div>
   <section class="extra" id="loosePay"></section>
   <section class="extra" id="looseOther"></section>

@@ -74,8 +74,11 @@ async function remove(id) {
 const BOXSTYLE = {
   orderNo: { fill: 'rgba(255,212,0,.40)', stroke: '#e0a800', label: '訂單號' },
   cny: { fill: 'rgba(255,45,85,.16)', stroke: '#ff2d55', label: '金額' },
-  hkd: { fill: 'rgba(255,45,85,.16)', stroke: '#ff2d55', label: '金額' }
+  hkd: { fill: 'rgba(255,45,85,.16)', stroke: '#ff2d55', label: '金額' },
+  date: { fill: 'rgba(22,119,255,.18)', stroke: '#1677ff', label: '日期' }
 };
+const hasDate = s => s.kind === 'order' || s.kind === 'pay'; // 只有訂購圖同支付圖要標日期
+const boxLabel = (s, k) => k !== 'date' ? BOXSTYLE[k].label : s.kind === 'order' ? '下單時間' : s.f?.payTime ? '交易時間' : '時鐘';
 function okBox(b) {
   if (!Array.isArray(b) || b.length !== 4) return null;
   const v = b.map(Number);
@@ -87,7 +90,7 @@ function okBox(b) {
 }
 function boxesOf(s) {
   const out = [];
-  for (const k of Object.keys(BOXSTYLE)) { const b = okBox(s?.boxes?.[k]); if (b) out.push([k, b]); }
+  for (const k of Object.keys(BOXSTYLE)) { if (k === 'date' && !hasDate(s)) continue; const b = okBox(s?.boxes?.[k]); if (b) out.push([k, b]); }
   return out;
 }
 function overlay(s) {
@@ -111,9 +114,14 @@ async function annotated(s) {
     g.fillStyle = st2.fill; g.fillRect(x, y, w, h);
     g.strokeStyle = st2.stroke; g.lineWidth = lw; g.strokeRect(x, y, w, h);
     g.font = `600 ${fs}px sans-serif`;
-    const tw = g.measureText(st2.label).width + fs * 0.6, ty = Math.max(0, y - fs * 1.35);
-    g.fillStyle = st2.stroke; g.fillRect(x, ty, tw, fs * 1.3);
-    g.fillStyle = '#fff'; g.fillText(st2.label, x + fs * 0.3, ty + fs * 1.0);
+    const label = boxLabel(s, k), tw = g.measureText(label).width + fs * 0.6;
+    let tx = x, ty = Math.max(0, y - fs * 1.35);
+    if (k === 'date') { // 日期標籤放喺框旁邊，唔好遮住上一行字
+      tx = x + w + tw <= c.width ? x + w : Math.max(0, x - tw);
+      ty = Math.max(0, y + (h - fs * 1.3) / 2);
+    }
+    g.fillStyle = st2.stroke; g.fillRect(tx, ty, tw, fs * 1.3);
+    g.fillStyle = '#fff'; g.fillText(label, tx + fs * 0.3, ty + fs * 1.0);
   }
   bmp.close?.();
   return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('轉換失敗')), 'image/jpeg', 0.9));
@@ -156,7 +164,8 @@ kind 類型：
  "boxes": {
    "orderNo": [ymin, xmin, ymax, xmax] 訂單號數字本身嘅位置（唔包「訂單號」標籤）,
    "cny": [ymin, xmin, ymax, xmax] 人民幣金額數字嘅位置（order 係「實付」金額；pay 係 CNY 金額）,
-   "hkd": [ymin, xmin, ymax, xmax] 港幣金額數字嘅位置（只限 pay）
+   "hkd": [ymin, xmin, ymax, xmax] 港幣金額數字嘅位置（只限 pay）,
+   "date": [ymin, xmin, ymax, xmax] 相關日期時間嘅位置：order 係「下單時間」嘅日期時間值；pay 係「交易成功時間」嘅日期時間值，如果 pay 頁面冇交易時間，就框截圖最頂狀態列嘅時鐘；recv 同 other 填 null
  }
 }
 boxes 座標用 box_2d 格式 [ymin, xmin, ymax, xmax]，按整張圖片正規化到 0–1000，框要貼住數值文字；如果同一數值喺圖上出現多次，揀最大最顯眼嗰個；睇唔到就填 null。
@@ -303,6 +312,41 @@ function addFiles(files) {
   renderQ(); pump();
 }
 
+/* ---------- 舊截圖補標日期 ---------- */
+// 只補日期座標，唔會改已經讀到或者手動改過嘅資料
+const needDate = () => [...st.shots.values()].filter(s => hasDate(s) && s.blob && !s.boxes?.date && !s.dateTried);
+let filling = null;
+function renderFill() {
+  const n = needDate().length;
+  $('#backfill').innerHTML = filling
+    ? `<span>補標日期中 ${filling.done}/${filling.total}…</span>`
+    : n ? `<span>有 ${n} 張舊截圖未標示日期（會用 Gemini 讀 ${n} 次，唔會改動已有資料）</span><button data-fill>補標日期</button>` : '';
+}
+async function fillDates() {
+  if (filling) return;
+  if (!cfg.key) { openSettings(); return; }
+  const list = needDate();
+  filling = { done: 0, total: list.length };
+  renderFill();
+  let ok = 0, err = null;
+  const work = async () => {
+    while (list.length && !err) {
+      const { id, blob } = list.shift();
+      try {
+        const date = okBox((await gemini(blob)).boxes?.date);
+        const cur = st.shots.get(id);
+        if (cur) await patch(id, date ? { boxes: { ...cur.boxes, date } } : { dateTried: true });
+        if (date) ok++;
+      } catch (e) { err = e; }
+      filling.done++; renderFill();
+    }
+  };
+  await Promise.all([work(), work()]);
+  filling = null; renderFill();
+  toast(err ? `補標咗 ${ok} 張，之後停咗：${errMsg(err)}` : `已補標 ${ok} 張截圖嘅日期`);
+  if (err?.code === 'nokey') openSettings();
+}
+
 /* ---------- render ---------- */
 const FILTERS = [['all', '全部'], ['nopay', '未配對支付'], ['wait', '未收貨'], ['done', '已付已收'], ['check', '請核對']];
 function pass(o, f) {
@@ -374,6 +418,7 @@ function render() {
   }).join('')}</div>` : '';
   const odd = [...v.other.map(s => [s, s.kind === 'other' ? '認唔到類型' : '讀唔到訂單號']), ...v.dups.map(s => [s, '重複截圖', v.dupOf[s.id]])];
   $('#looseOther').innerHTML = odd.length ? `<h2>要處理嘅截圖</h2><p>撳截圖可以修改讀到嘅資料、重新辨認或者刪除。</p><div class="loose">${odd.map(([s, why, orig]) => `<div class="lrow">${thumb(s, KIND[s.kind] || '其他')}<div><b>${esc(why)}</b>${orig ? `<div class="meta">內容同 <b>${esc(whereIs(orig))}</b> 嘅${esc(KIND[st.shots.get(orig)?.kind] || '')}截圖一樣，可以刪除呢張</div>` : ''}<div class="meta">${esc(s.name || '')}</div></div><div class="act">${orig ? `<button data-locate="${esc(orig)}">睇原本嗰張</button> ` : ''}<button data-open="${esc(s.id)}">處理</button></div></div>`).join('')}</div>` : '';
+  renderFill();
   const has = L.length > 0;
   for (const b of ['#copy', '#csv', '#zip']) $(b).disabled = !has;
   const pb = $('#pdf');
@@ -548,7 +593,7 @@ async function reportPage(o, idx, total) {
   }
   // 頁尾
   g.fillStyle = RC.mute; g.font = `400 18px ${RFONT}`;
-  g.fillText('截圖標示：黃框 = 訂單號，紅框 = 金額。資料由 Gemini 從截圖讀出，請以原圖為準。', M, H - 48);
+  g.fillText('截圖標示：黃框 = 訂單號，紅框 = 金額，藍框 = 日期時間。資料由 Gemini 從截圖讀出，請以原圖為準。', M, H - 48);
   return c;
 }
 async function exportPDF(orders, filename, onProgress) {
@@ -585,8 +630,8 @@ async function exportOnePDF(no, btn) {
 const dlg = $('#dlg');
 dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
 const FIELDS = {
-  order: [['orderNo', '訂單號', 'no'], ['orderTime', '下單時間 (YYYY-MM-DD HH:mm:ss)'], ['shop', '店舖'], ['product', '商品'], ['spec', '規格'], ['qty', '數量'], ['cny', '實付 (CNY)', 'amt']],
-  pay: [['cny', '金額 (CNY)', 'amt'], ['hkd', '金額 (HKD)', 'amt'], ['rate', '匯率'], ['payTime', '交易時間 (YYYY-MM-DD HH:mm:ss)'], ['clock', '狀態列時鐘'], ['payMethod', '付款方式'], ['txnNo', '交易號碼']],
+  order: [['orderNo', '訂單號', 'no'], ['orderTime', '下單時間 (YYYY-MM-DD HH:mm:ss)', 'date'], ['shop', '店舖'], ['product', '商品'], ['spec', '規格'], ['qty', '數量'], ['cny', '實付 (CNY)', 'amt']],
+  pay: [['cny', '金額 (CNY)', 'amt'], ['hkd', '金額 (HKD)', 'amt'], ['rate', '匯率'], ['payTime', '交易時間 (YYYY-MM-DD HH:mm:ss)', 'date'], ['clock', '狀態列時鐘'], ['payMethod', '付款方式'], ['txnNo', '交易號碼']],
   recv: [['orderNo', '訂單編號', 'no'], ['recvStatus', '狀態'], ['eventTime', '物流時間 (YYYY-MM-DD HH:mm:ss)'], ['pickupCode', '取件碼'], ['courier', '快遞'], ['trackingNo', '物流單號']],
   other: [['orderNo', '訂單號', 'no']]
 };
@@ -719,8 +764,9 @@ addEventListener('dragleave', e => { if (!e.relatedTarget) dz.classList.remove('
 addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('on'); addFiles(e.dataTransfer?.files || []); });
 addEventListener('paste', e => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) addFiles(fs); });
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-f],[data-open],[data-retry],[data-clearq],[data-settings],[data-fixno],[data-pdf],[data-locate]');
+  const t = e.target.closest('[data-f],[data-open],[data-retry],[data-clearq],[data-settings],[data-fixno],[data-pdf],[data-locate],[data-fill]');
   if (!t) return;
+  if ('fill' in t.dataset) { fillDates(); return; }
   if (t.dataset.locate) { locate(t.dataset.locate); return; }
   if (t.dataset.pdf) { exportOnePDF(t.dataset.pdf, t); return; }
   if (t.dataset.fixno) {

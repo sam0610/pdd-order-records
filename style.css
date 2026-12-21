@@ -1,4 +1,4 @@
-:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#111,#f3eeea);--mute:light-dark(#6b6460,#a79e98);--line:light-dark(#e6e1dd,#2e2622);--soft:light-dark(#f6f3f1,#1c1512);--red:#ff4a1c;--redink:light-dark(#d1330c,#ff7a55);--ok:light-dark(#0b7a43,#4fd18b);--okbg:light-dark(#e4f5ec,#10291c);--mid:light-dark(#9a5b00,#ffbf5c);--midbg:light-dark(#fff2dc,#2c1f0a);--nobg:light-dark(#fde8e2,#2e130b);--hlno:#ffd400;--hlamt:#ff2d55}
+:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#111,#f3eeea);--mute:light-dark(#6b6460,#a79e98);--line:light-dark(#e6e1dd,#2e2622);--soft:light-dark(#f6f3f1,#1c1512);--red:#ff4a1c;--redink:light-dark(#d1330c,#ff7a55);--ok:light-dark(#0b7a43,#4fd18b);--okbg:light-dark(#e4f5ec,#10291c);--mid:light-dark(#9a5b00,#ffbf5c);--midbg:light-dark(#fff2dc,#2c1f0a);--nobg:light-dark(#fde8e2,#2e130b);--hlno:#ffd400;--hlamt:#ff2d55;--hldate:#1677ff}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Instrument Sans","PingFang HK","Noto Sans TC","Microsoft JhengHei",sans-serif;overflow-x:clip}
 h1,h2,.big{font-family:"Sofia Sans Condensed","PingFang HK","Noto Sans TC",sans-serif;font-weight:800;line-height:1.05;margin:0}
@@ -15,7 +15,7 @@ header p{margin:10px 0 0;max-width:34em;opacity:.95}
 .top{display:flex;justify-content:space-between;align-items:center;gap:12px}
 .ghost{background:rgba(255,255,255,.18);color:#fff}
 .legend mark{border-radius:6px;padding:2px 8px;margin-right:6px;font-weight:600;color:#111}
-mark.k-no{background:var(--hlno)}mark.k-amt{background:#ffd0da;outline:2px solid var(--hlamt)}
+mark.k-no{background:var(--hlno)}mark.k-amt{background:#ffd0da;outline:2px solid var(--hlamt)}mark.k-date{background:#d3e5ff;outline:2px solid var(--hldate)}
 .drop{display:block;background:#fff;color:#111;border-radius:18px;padding:20px;border:3px dashed transparent;cursor:pointer}
 .drop.on{border-color:#111}
 .drop input{position:absolute;width:1px;height:1px;opacity:0}
@@ -90,6 +90,10 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .fl .ck input{width:22px;min-height:22px}
 .fl label.hl-no input{box-shadow:inset 6px 0 0 var(--hlno)}
 .fl label.hl-amt input{box-shadow:inset 6px 0 0 var(--hlamt)}
+.fl label.hl-date input{box-shadow:inset 6px 0 0 var(--hldate)}
+#backfill{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--soft);border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:14px}
+#backfill:empty{display:none}
+#backfill button{background:var(--hldate);color:#fff}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
 .pri{background:var(--red);color:#fff}
 .danger{color:var(--redink)}
