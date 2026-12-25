@@ -7,13 +7,13 @@
 <meta name="description" content="上載拼多多訂購、AlipayHK 支付及物流收貨截圖，用 Gemini 讀出訂單號和金額並喺圖上標示，自動配對支付同收貨。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600&family=Sofia+Sans+Condensed:wght@800&display=swap">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=20261225">
 </head>
 <body>
 <header>
   <div class="wrap">
     <div>
-      <div class="top"><h1>拼多多訂單記錄</h1><button id="setBtn" class="ghost" aria-label="設定 Gemini API">設定</button></div>
+      <div class="top"><h1>拼多多訂單記錄</h1><div class="topbtn"><button id="cloudBtn" class="ghost cloud">Google Drive</button><button id="setBtn" class="ghost" aria-label="設定 Gemini API">設定</button></div></div>
       <p>上載截圖，Gemini 會讀出訂單號同金額，喺圖上標示出嚟，再自動配對支付及收貨。</p>
       <p class="legend"><mark class="k-no">訂單號</mark><mark class="k-amt">金額</mark><mark class="k-date">日期</mark> 截圖上嘅標示顏色</p>
     </div>
@@ -43,18 +43,20 @@
       <button id="more" aria-haspopup="dialog">備份／還原</button>
     </div>
   </div>
-  <div id="backfill"></div>
+  <div id="backfill" class="strip"></div>
+  <div id="bulk" class="strip"></div>
   <div id="list"></div>
   <section class="extra" id="loosePay"></section>
   <section class="extra" id="looseOther"></section>
 </main>
 <footer><div class="wrap">
   <p>配對規則：收貨截圖用訂單編號對應；支付截圖用人民幣金額加時間（交易時間或狀態列時鐘）搵最接近嘅訂單。黃色「請核對」代表只靠金額配對，可以撳截圖手動更改。</p>
-  <p>截圖同記錄只存喺呢部機嘅瀏覽器（IndexedDB），唔會上傳去任何伺服器；只有辨認時會將截圖傳送去 Google Gemini API。</p>
+  <p>截圖同記錄存喺呢部機嘅瀏覽器（IndexedDB）；登入 Google Drive 之後亦會存入你自己嘅 Drive。辨認時會將截圖傳送去 Google Gemini API。程式冇自己嘅伺服器。</p>
 </div></footer>
 <dialog id="dlg"></dialog>
 <div id="toast" role="status"></div>
-<script src="match.js"></script>
-<script src="app.js"></script>
+<script src="match.js?v=20261225"></script>
+<script src="sync.js?v=20261225"></script>
+<script src="app.js?v=20261225"></script>
 </body>
 </html>

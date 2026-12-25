@@ -91,9 +91,10 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 .fl label.hl-no input{box-shadow:inset 6px 0 0 var(--hlno)}
 .fl label.hl-amt input{box-shadow:inset 6px 0 0 var(--hlamt)}
 .fl label.hl-date input{box-shadow:inset 6px 0 0 var(--hldate)}
-#backfill{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--soft);border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:14px}
-#backfill:empty{display:none}
 #backfill button{background:var(--hldate);color:#fff}
+.strip{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:var(--soft);border-radius:12px;padding:10px 14px;margin-bottom:14px;font-size:14px}
+.strip:empty{display:none}
+#bulk button{background:var(--ink);color:var(--bg)}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
 .pri{background:var(--red);color:#fff}
 .danger{color:var(--redink)}
@@ -111,3 +112,18 @@ footer{border-top:1px solid var(--line);color:var(--mute);font-size:13px;padding
 .note.where{margin:-4px 0 12px;font-size:14px}
 .note.where b{color:var(--ink)}
 @media(prefers-reduced-motion:reduce){.flash{animation:none;box-shadow:0 0 0 4px var(--red)}}
+
+.top{flex-wrap:wrap}
+.topbtn{display:flex;gap:6px;flex-wrap:wrap}
+.cloud.ghost::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px;background:rgba(255,255,255,.55)}
+.cloud.ok::before{background:#7dffb4}.cloud.warn::before{background:var(--hlno)}
+.cloud.ghost.warn{background:#fff;color:#111}
+.cloud.ghost.busy::before{animation:pulse 1s infinite alternate}
+@keyframes pulse{to{opacity:.2}}
+.noimg{height:120px;display:grid;place-items:center;font-size:12px;line-height:1.4;color:var(--mute);text-align:center;padding-bottom:18px}
+a.btn{display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border-radius:10px;background:var(--soft);color:var(--ink);font-weight:600;text-decoration:none}
+details{margin-top:14px}summary{cursor:pointer;font-weight:600;min-height:32px}
+ol.note{padding-left:20px;margin-bottom:12px}ol.note li{margin-bottom:6px}
+.note code{background:var(--soft);border-radius:4px;padding:1px 5px;color:var(--ink);overflow-wrap:anywhere}
+.amt .pdf1+.pdf1{margin-left:6px}
+@media(prefers-reduced-motion:reduce){.cloud.ghost.busy::before{animation:none}}

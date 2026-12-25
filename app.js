@@ -4,13 +4,15 @@ const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const KIND = { order: '訂購', pay: '支付', recv: '收貨', other: '其他' };
 const MODELS = ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'];
-const st = { shots: new Map(), filter: 'all', queue: [], view: null, urls: new Map() };
+const st = { shots: new Map(), tombs: new Map(), filter: 'all', queue: [], view: null, urls: new Map() };
 
 /* ---------- settings ---------- */
 const store = {
   get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set(k, v) { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} }
 };
+// Google 登入用嘅用戶端 ID（公開資料，唔係密鑰）。填咗之後每部機都唔使再設定
+const CLIENT_ID = '';
 const cfg = {
   get key() { return store.get('pdd.geminiKey', ''); },
   get model() { return store.get('pdd.geminiModel', MODELS[0]); }
@@ -57,17 +59,31 @@ const idb = (() => {
   return {
     all: () => tx('readonly', s => s.getAll()),
     put: v => tx('readwrite', s => s.put(v)),
-    del: id => tx('readwrite', s => s.delete(id)),
+    putMany: vs => tx('readwrite', s => { for (const v of vs) s.put(v); }),
     clear: () => tx('readwrite', s => s.clear())
   };
 })();
-async function save(shot) { st.shots.set(shot.id, shot); render(); await idb.put(shot); }
-async function patch(id, ch) { const s = st.shots.get(id); if (!s) return; await save({ ...s, ...ch }); }
-async function remove(id) {
+// mod = 最後修改時間，多部機同步時新嗰個贏
+const nextMod = id => Math.max(Date.now(), S.modOf(st.shots.get(id) || st.tombs.get(id)) + 1);
+async function saveMany(list) {
+  const out = list.map(s => ({ ...s, mod: nextMod(s.id) }));
+  for (const s of out) { st.tombs.delete(s.id); st.shots.set(s.id, s); }
+  render(); await idb.putMany(out); changed();
+}
+const save = shot => saveMany([shot]);
+const patchMany = (ids, ch) => saveMany(ids.map(id => st.shots.get(id)).filter(Boolean).map(s => ({ ...s, ...ch })));
+const patch = (id, ch) => patchMany([id], ch);
+function drop(id) {
   st.shots.delete(id);
   if (st.urls.has(id)) { URL.revokeObjectURL(st.urls.get(id)); st.urls.delete(id); }
-  render(); await idb.del(id);
 }
+// 刪除之後留低記號，其他裝置同步時先知道要刪
+async function removeMany(ids) {
+  const out = ids.map(id => ({ id, del: true, mod: nextMod(id) }));
+  for (const t of out) { drop(t.id); st.tombs.set(t.id, t); }
+  render(); await idb.putMany(out); changed();
+}
+const remove = id => removeMany([id]);
 
 /* ---------- highlight boxes ---------- */
 // Gemini box_2d = [ymin, xmin, ymax, xmax]，0–1000
@@ -253,17 +269,19 @@ async function shrink(file) {
   bmp.close?.();
   return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('壓縮失敗')), 'image/jpeg', 0.88));
 }
+const orderWith = id => (st.view || build(st.shots.values())).list.find(o => o.order?.id === id || o.pays.some(p => p.id === id) || o.recvs.some(r => r.id === id));
 // 呢張截圖而家喺邊：屬於邊張訂單，定係未配對／要處理
 function whereIs(id) {
   const v = st.view || build(st.shots.values());
-  for (const o of v.list)
-    if (o.order?.id === id || o.pays.some(p => p.id === id) || o.recvs.some(r => r.id === id)) return '訂單 ' + o.no;
+  const o = orderWith(id);
+  if (o) return '訂單 ' + o.no + (isArch(o) ? '（已封存）' : '');
   if (v.loosePay.some(p => p.id === id)) return '未配對嘅支付';
   return '要處理嘅截圖';
 }
 function locate(id) {
   let el = document.querySelector(`[data-open="${CSS.escape(id)}"]`);
-  if (!el && st.filter !== 'all') { st.filter = 'all'; render(); el = document.querySelector(`[data-open="${CSS.escape(id)}"]`); }
+  const home = (o => o && isArch(o) ? 'arch' : 'all')(orderWith(id));
+  if (!el && st.filter !== home) { st.filter = home; render(); el = document.querySelector(`[data-open="${CSS.escape(id)}"]`); }
   const box = el?.closest('.card,.lrow');
   if (box) {
     box.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
@@ -298,6 +316,8 @@ async function proc(q) {
     const kind = kindOf(r.kind);
     await save({ id, kind, f: clean(r), boxes: cleanBoxes(r.boxes), blob, name: q.file.name.slice(0, 120), fileTime: ft, added: Date.now(), link: null });
     q.state = '已加入：' + KIND[kind]; q.done = 1;
+    const own = orderWith(id);
+    if (own && isArch(own)) { q.state += `，屬於已封存嘅訂單 ${own.no}`; q.dupId = id; }
   } catch (e) {
     q.state = '失敗：' + errMsg(e); q.err = 1;
     if (e?.code === 'nokey') openSettings();
@@ -348,8 +368,14 @@ async function fillDates() {
 }
 
 /* ---------- render ---------- */
-const FILTERS = [['all', '全部'], ['nopay', '未配對支付'], ['wait', '未收貨'], ['done', '已付已收'], ['check', '請核對']];
+const FILTERS = [['all', '全部'], ['nopay', '未配對支付'], ['wait', '未收貨'], ['done', '已付已收'], ['check', '請核對'], ['arch', '已封存']];
+// 封存記喺訂購截圖；冇訂購截圖嘅單就記喺佢所有截圖
+const archShots = o => o.order ? [o.order] : [...o.pays, ...o.recvs];
+const isArch = o => archShots(o).every(s => s.archived);
+const setArch = (list, on) => patchMany(list.flatMap(archShots).map(s => s.id), { archived: on ? Date.now() : null });
+const scope = () => (st.view?.list || []).filter(o => isArch(o) === (st.filter === 'arch')); // 匯出範圍：平時唔包已封存
 function pass(o, f) {
+  if (isArch(o) !== (f === 'arch')) return false;
   if (f === 'nopay') return !o.pays.length;
   if (f === 'wait') return !o.received;
   if (f === 'done') return o.pays.length && o.received;
@@ -357,7 +383,7 @@ function pass(o, f) {
   return true;
 }
 const thumb = (s, label) => s
-  ? `<button class="th" data-open="${esc(s.id)}" aria-label="睇${esc(label)}截圖">${fig(s)}<span>${esc(label)}</span></button>`
+  ? `<button class="th" data-open="${esc(s.id)}" aria-label="睇${esc(label)}截圖">${fig(s) || '<div class="noimg">圖片<br>未下載</div>'}<span>${esc(label)}</span></button>`
   : `<div class="th ph">${esc(label)}<br>未有</div>`;
 function payTag(o) {
   const p = o.pays[0];
@@ -383,13 +409,13 @@ function card(o) {
       <div class="meta">${esc(meta)}</div>
       <div class="meta">訂單號 <mark>${esc(o.no)}</mark>${o.time ? ' · 下單 ' + esc(fmt(o.time)) : ''}${rf.trackingNo ? ' · ' + esc((rf.courier ? rf.courier + ' ' : '') + rf.trackingNo) : ''}</div>
       <div class="tags">${payTag(o)}${recvTag(o)}</div></div>
-    <div class="amt"><div class="big">¥${esc(m2(num(f.cny)))}</div><span>${pf.hkd != null ? 'HKD ' + esc(m2(num(pf.hkd))) : '&nbsp;'}</span><button class="mini pdf1" data-pdf="${esc(o.no)}" aria-label="輸出 ${esc(o.no)} 嘅 PDF 報告">PDF</button></div>
+    <div class="amt"><div class="big">¥${esc(m2(num(f.cny)))}</div><span>${pf.hkd != null ? 'HKD ' + esc(m2(num(pf.hkd))) : '&nbsp;'}</span><button class="mini pdf1" data-pdf="${esc(o.no)}" aria-label="輸出 ${esc(o.no)} 嘅 PDF 報告">PDF</button><button class="mini pdf1" data-arch="${esc(o.no)}" aria-label="${isArch(o) ? '取消封存' : '封存'} ${esc(o.no)}">${isArch(o) ? '取消封存' : '封存'}</button></div>
   </article>`;
 }
 function orderOptions(sel, cny) {
   const { list } = st.view;
   const same = list.filter(o => o.order && num(o.order.f?.cny) != null && cny != null && Math.abs(num(o.order.f.cny) - cny) < 0.015);
-  const rest = list.filter(o => !same.includes(o));
+  const rest = list.filter(o => !same.includes(o) && (!isArch(o) || sel === o.no));
   const opt = o => `<option value="${esc(o.no)}"${sel === o.no ? ' selected' : ''}>${esc((o.time ? fmt(o.time).slice(5) + ' ' : '') + '¥' + m2(num(o.order?.f?.cny)) + ' ' + (o.order?.f?.product || o.no).slice(0, 18))}${o.pays.length && sel !== o.no ? '（已有支付）' : ''}</option>`;
   return `<option value=""${!sel ? ' selected' : ''}>自動配對</option><option value="none"${sel === 'none' ? ' selected' : ''}>唔配對</option>` +
     (same.length ? `<optgroup label="金額相同">${same.map(opt).join('')}</optgroup>` : '') +
@@ -397,21 +423,24 @@ function orderOptions(sel, cny) {
 }
 function render() {
   const v = st.view = build(st.shots.values());
-  const L = v.list;
+  const L = v.list.filter(o => !isArch(o)), archN = v.list.length - L.length;
   const paid = L.filter(o => o.pays.length), recv = L.filter(o => o.received);
   const hkd = paid.reduce((a, o) => a + (num(o.pays[0].f?.hkd) || 0), 0);
   const cny = L.reduce((a, o) => a + (num(o.order?.f?.cny) || 0), 0);
   const unpaid = L.filter(o => !o.pays.length).length;
   $('#stats').innerHTML = `
-    <div><div class="big">${L.length}</div><span>張訂單 · 合共 ¥${esc(m2(cny))}</span></div>
+    <div><div class="big">${L.length}</div><span>張訂單 · 合共 ¥${esc(m2(cny))}${archN ? `<br>另有 ${archN} 張已封存` : ''}</span></div>
     <div><div class="big">${paid.length}</div><span>已配對支付 · HKD ${esc(m2(hkd))}</span></div>
     <div><div class="big">${recv.length}</div><span>已收貨</span></div>
     <div><div class="big">${L.filter(o => o.recv && !o.received).length}</div><span>待取件／運送中</span></div>
     <div class="${unpaid + v.loosePay.length ? 'hot' : ''}"><div class="big">${unpaid}</div><span>未付訂單 · ${v.loosePay.length} 張支付未配對</span></div>`;
-  $('#chips').innerHTML = FILTERS.map(([k, t]) => `<button data-f="${k}" aria-pressed="${st.filter === k}">${t} ${L.filter(o => pass(o, k)).length}</button>`).join('');
-  const shown = L.filter(o => pass(o, st.filter));
+  $('#chips').innerHTML = FILTERS.map(([k, t]) => `<button data-f="${k}" aria-pressed="${st.filter === k}">${t} ${v.list.filter(o => pass(o, k)).length}</button>`).join('');
+  const shown = v.list.filter(o => pass(o, st.filter));
+  $('#bulk').innerHTML = !shown.length ? ''
+    : st.filter === 'done' ? `<span>處理完嘅訂單可以收起，之後喺「已封存」搵返。</span><button data-bulk="1">封存呢 ${shown.length} 張</button>`
+    : st.filter === 'arch' ? `<span>已封存嘅訂單唔會喺其他分類、統計同匯出出現。</span><button data-bulk="0">全部取消封存</button>` : '';
   $('#list').innerHTML = shown.length ? shown.map(card).join('')
-    : `<div class="empty">${L.length ? '呢個篩選冇訂單。' : '未有記錄。上載拼多多訂單、AlipayHK 支付或者物流截圖就會自動出現。'}</div>`;
+    : `<div class="empty">${st.filter === 'arch' ? '未有封存嘅訂單。撳訂單卡上面嘅「封存」就會收起喺呢度。' : L.length ? '呢個篩選冇訂單。' : archN ? '所有訂單都已經封存。' : '未有記錄。上載拼多多訂單、AlipayHK 支付或者物流截圖就會自動出現。'}</div>`;
   $('#loosePay').innerHTML = v.loosePay.length ? `<h2>未配對嘅支付</h2><p>搵唔到金額同時間吻合嘅訂單。可能訂購截圖未上載，或者一次付款包咗幾張單。可以手動揀訂單。</p><div class="loose">${v.loosePay.map(p => {
     const f = p.f || {}, t = payTimeOf(p);
     return `<div class="lrow">${thumb(p, '支付')}<div><b>HKD ${esc(m2(num(f.hkd)))}</b> · ¥${esc(m2(num(f.cny)))}<div class="meta">${esc([Number.isFinite(t) ? fmt(t) : (f.clock ? '狀態列 ' + f.clock : ''), f.payMethod].filter(Boolean).join(' · '))}</div></div><select data-link="${esc(p.id)}" aria-label="配對到訂單">${orderOptions(p.link, num(f.cny))}</select></div>`;
@@ -419,7 +448,7 @@ function render() {
   const odd = [...v.other.map(s => [s, s.kind === 'other' ? '認唔到類型' : '讀唔到訂單號']), ...v.dups.map(s => [s, '重複截圖', v.dupOf[s.id]])];
   $('#looseOther').innerHTML = odd.length ? `<h2>要處理嘅截圖</h2><p>撳截圖可以修改讀到嘅資料、重新辨認或者刪除。</p><div class="loose">${odd.map(([s, why, orig]) => `<div class="lrow">${thumb(s, KIND[s.kind] || '其他')}<div><b>${esc(why)}</b>${orig ? `<div class="meta">內容同 <b>${esc(whereIs(orig))}</b> 嘅${esc(KIND[st.shots.get(orig)?.kind] || '')}截圖一樣，可以刪除呢張</div>` : ''}<div class="meta">${esc(s.name || '')}</div></div><div class="act">${orig ? `<button data-locate="${esc(orig)}">睇原本嗰張</button> ` : ''}<button data-open="${esc(s.id)}">處理</button></div></div>`).join('')}</div>` : '';
   renderFill();
-  const has = L.length > 0;
+  const has = scope().length > 0;
   for (const b of ['#copy', '#csv', '#zip']) $(b).disabled = !has;
   const pb = $('#pdf');
   if (!pb.textContent.startsWith('製作中')) { pb.disabled = !shown.length; pb.textContent = st.filter === 'all' ? `PDF 報告（${shown.length} 張）` : `PDF 報告：${FILTERS.find(([k]) => k === st.filter)[1]}（${shown.length} 張）`; }
@@ -428,7 +457,7 @@ function render() {
 /* ---------- export ---------- */
 const COLS = ['訂單號', '下單時間', '店舖', '商品', '規格', '數量', '實付(CNY)', '支付狀態', '支付(HKD)', '匯率', '支付時間', '付款方式', '交易號碼', '收貨狀態', '物流時間', '取件碼', '物流單號'];
 function rows() {
-  return (st.view?.list || []).map(o => {
+  return scope().map(o => {
     const f = o.order?.f || {}, p = o.pays[0], pf = p?.f || {}, r = o.recv?.f || {};
     const pt = p ? payTimeOf(p) : NaN;
     return [o.no, o.time ? fmt(o.time) : '', f.shop, f.product, f.spec, f.qty, num(f.cny) ?? '',
@@ -456,18 +485,18 @@ $('#zip').addEventListener('click', async e => {
   btn.disabled = true;
   try {
     if (!window.JSZip) await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js');
-    const zip = new JSZip(), v = st.view;
+    const zip = new JSZip(), list = scope(), loose = st.filter === 'arch' ? [] : st.view.loosePay;
     zip.file('訂單記錄.csv', csvText());
     let n = 0;
-    const total = v.list.reduce((a, o) => a + [o.order, o.pays[0], o.recv].filter(s => s?.blob).length, 0) + v.loosePay.length;
+    const total = list.reduce((a, o) => a + [o.order, o.pays[0], o.recv].filter(s => s?.blob).length, 0) + loose.length;
     const add = async (path, s) => { if (!s?.blob) return; zip.file(path, await annotated(s)); btn.textContent = `整理中 ${++n}/${total}`; };
-    for (const o of v.list) {
+    for (const o of list) {
       await add(`${o.no}/訂購.jpg`, o.order);
       await add(`${o.no}/支付.jpg`, o.pays[0]);
       await add(`${o.no}/收貨.jpg`, o.recv);
     }
     let i = 0;
-    for (const p of v.loosePay) await add(`未配對支付/支付-${++i}.jpg`, p);
+    for (const p of loose) await add(`未配對支付/支付-${++i}.jpg`, p);
     btn.textContent = '壓縮中…';
     download(await zip.generateAsync({ type: 'blob' }), `拼多多標示圖-${today()}.zip`);
   } catch (x) { toast('匯出失敗：' + errMsg(x)); }
@@ -580,7 +609,7 @@ async function reportPage(o, idx, total) {
     if (!s?.blob) {
       g.fillStyle = RC.soft; roundRect(g, x, iy, cw, Math.min(availH, cw * 2), 12); g.fill();
       g.fillStyle = RC.mute; g.font = `600 24px ${RFONT}`; g.textAlign = 'center';
-      g.fillText('未有' + cols[i].title + '截圖', x + cw / 2, iy + Math.min(availH, cw * 2) / 2); g.textAlign = 'left';
+      g.fillText(s ? '圖片未下載' : '未有' + cols[i].title + '截圖', x + cw / 2, iy + Math.min(availH, cw * 2) / 2); g.textAlign = 'left';
       continue;
     }
     const bmp = await createImageBitmap(await annotated(s));
@@ -640,7 +669,7 @@ function openShot(id) {
   if (!s) return;
   const f = s.f || {}, fields = FIELDS[s.kind] || FIELDS.other;
   dlg.className = '';
-  dlg.innerHTML = `<div class="dlg"><div class="pic">${fig(s) || '<div class="empty">冇保存圖片</div>'}</div>
+  dlg.innerHTML = `<div class="dlg"><div class="pic">${fig(s) || '<div class="empty">圖片未下載到呢部機</div>'}</div>
    <div><h2>${esc(KIND[s.kind] || '其他')}截圖</h2>
     <p class="note where">屬於：<b>${esc(whereIs(id))}</b>${s.added ? ' · 上載於 ' + esc(fmt(s.added)) : ''}</p>
     <div class="fl">
@@ -713,7 +742,7 @@ const toDataURL = blob => new Promise((ok, no) => { const r = new FileReader(); 
 function openMore() {
   dlg.className = 'narrow';
   dlg.innerHTML = `<div class="dlg one"><div><h2>備份／還原</h2>
-    <p class="note">資料只存喺呢個瀏覽器。換機或者清除瀏覽器資料之前，記得先備份。</p>
+    <p class="note">${gd.user ? '資料會同步去你嘅 Google Drive。備份檔可以另外保存多一份。' : '資料只存喺呢個瀏覽器。換機或者清除瀏覽器資料之前，記得先備份，或者登入 Google Drive 同步。'}</p>
     <div class="row"><button id="b_out" class="pri">下載備份檔</button><button type="button" id="b_inBtn">從備份還原</button><input type="file" id="b_in" accept=".json,application/json" hidden></div>
     <div class="row"><button class="danger" id="b_clear">清除全部記錄</button><button id="b_close">關閉</button></div>
   </div></div>`;
@@ -730,23 +759,168 @@ function openMore() {
     try {
       const j = JSON.parse(await file.text());
       if (j.app !== 'pdd-orders' || !Array.isArray(j.shots)) throw new Error('唔係呢個程式嘅備份檔');
-      let n = 0;
+      const back = [];
       for (const s of j.shots) {
         if (!s?.id) continue;
         const { img, ...rest } = s;
         const blob = img ? await (await fetch(img)).blob() : null;
-        const shot = { ...rest, blob };
-        st.shots.set(shot.id, shot); await idb.put(shot); n++;
+        back.push({ ...rest, blob: blob || st.shots.get(s.id)?.blob || null });
       }
-      render(); dlg.close(); toast(`已還原 ${n} 張截圖`);
+      await saveMany(back); dlg.close(); toast(`已還原 ${back.length} 張截圖`);
     } catch (x) { toast('還原失敗：' + errMsg(x)); }
   };
   $('#b_clear').onclick = async e => {
-    if (!e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = '確定清除全部？（無法復原）'; return; }
-    await idb.clear();
+    if (!e.target.dataset.sure) { e.target.dataset.sure = 1; e.target.textContent = gd.user ? '確定清除？Drive 同其他裝置都會一齊刪' : '確定清除全部？（無法復原）'; return; }
+    if (gd.user) { await removeMany([...st.shots.keys()]); dlg.close(); toast('已清除全部記錄'); return; }
+    await idb.clear(); st.tombs.clear();
     for (const u of st.urls.values()) URL.revokeObjectURL(u);
     st.urls.clear(); st.shots.clear(); render(); dlg.close(); toast('已清除全部記錄');
   };
+}
+/* ---------- Google Drive 同步 ---------- */
+const gd = {
+  get id() { return store.get('pdd.gClient', '') || CLIENT_ID; },
+  get user() { try { return JSON.parse(store.get('pdd.gUser', 'null')); } catch { return null; } }, // 有值 = 已登入同步
+  set user(v) { store.set('pdd.gUser', v ? JSON.stringify(v) : ''); },
+  get token() { try { const t = JSON.parse(store.get('pdd.gToken', 'null')); return t?.exp > Date.now() ? t.t : ''; } catch { return ''; } },
+  setToken(t, sec) { store.set('pdd.gToken', t ? JSON.stringify({ t, exp: Date.now() + (sec - 60) * 1000 }) : ''); },
+  busy: false, again: false, msg: '', err: '', last: 0, dir: '', timer: 0
+};
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const api = S.drive(() => { const t = gd.token; if (!t) throw S.fail('Google 登入已過期', 'auth'); return t; });
+let rt = 0;
+const renderSoon = () => { if (!rt) rt = setTimeout(() => { rt = 0; render(); }, 400); };
+const runSync = S.engine({
+  api,
+  local: {
+    get shots() { return st.shots; }, get tombs() { return st.tombs; },
+    async apply(recs) {
+      const put = [];
+      for (const { blob, ...r } of recs) {
+        if (r.del) { drop(r.id); st.tombs.set(r.id, r); put.push(r); }
+        else { const s = { ...r, blob: st.shots.get(r.id)?.blob || null }; st.tombs.delete(r.id); st.shots.set(r.id, s); put.push(s); }
+      }
+      render(); await idb.putMany(put);
+    },
+    async setBlob(id, blob) {
+      const s = st.shots.get(id);
+      if (!s) return;
+      const n = { ...s, blob };
+      st.shots.set(id, n); renderSoon(); await idb.put(n);
+    }
+  },
+  onStep: (t, n, total) => { gd.msg = `${t} ${n}/${total}`; renderCloud(); },
+  imgName: s => `${KIND[s.kind] || '其他'}-${(s.f?.orderNo || s.f?.payTime || s.id).replace(/[\\/:]/g, '')}.jpg`
+});
+async function syncNow() {
+  if (!gd.user) return;
+  if (gd.busy) { gd.again = true; return; }
+  clearTimeout(gd.timer);
+  if (!gd.token) { renderCloud(); return; }
+  gd.busy = true; gd.err = ''; gd.msg = ''; renderCloud();
+  try {
+    do { gd.again = false; gd.dir = (await runSync()).dir || ''; } while (gd.again && gd.user);
+    gd.last = Date.now();
+  } catch (e) {
+    if (e?.code === 'auth') gd.setToken(''); else gd.err = errMsg(e);
+  }
+  gd.busy = gd.again = false; gd.msg = ''; renderCloud();
+}
+// 有改動：等幾秒先一次過同步
+function changed() {
+  if (!gd.user) return;
+  if (gd.busy) { gd.again = true; return; }
+  clearTimeout(gd.timer); gd.timer = setTimeout(syncNow, 2500);
+}
+let gis;
+const loadGIS = () => window.google?.accounts?.oauth2 ? Promise.resolve() : gis || (gis = loadScript('https://accounts.google.com/gsi/client').catch(e => { gis = null; throw e; }));
+function signIn() {
+  if (!gd.id) { openCloud(); return; }
+  if (!window.google?.accounts?.oauth2) { // 登入視窗一定要由撳掣直接開，所以要再撳多次
+    loadGIS().then(() => toast('Google 登入已準備好，請再撳一次')).catch(() => toast('載入唔到 Google 登入（檢查網絡或者擋廣告程式）'));
+    return;
+  }
+  const u = gd.user;
+  google.accounts.oauth2.initTokenClient({
+    client_id: gd.id, scope: SCOPE,
+    callback: r => signedIn(r).catch(e => { gd.setToken(''); renderCloud(); toast('登入失敗：' + errMsg(e)); }),
+    error_callback: e => toast(e?.type === 'popup_failed_to_open' ? '瀏覽器擋咗登入視窗，請允許彈出式視窗' : '未完成登入')
+  }).requestAccessToken(u ? { prompt: '', login_hint: u.email } : { prompt: 'select_account' });
+}
+async function signedIn(r) {
+  if (r.error) throw new Error(r.error_description || r.error);
+  if (!google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE)) throw new Error('未允許使用 Google Drive，請再登入並剔選權限');
+  gd.setToken(r.access_token, +r.expires_in || 3600);
+  const a = await api.about(), u = { id: a.permissionId || '', email: a.emailAddress || '' };
+  const last = store.get('pdd.gLast', '');
+  if (last && last !== u.id && st.shots.size && !confirm(`呢部機嘅記錄之前係同步去另一個 Google 帳戶。\n要將呢 ${st.shots.size} 張截圖合併入 ${u.email} 嘅 Drive？`)) {
+    gd.setToken(''); gd.user = null; renderCloud(); return;
+  }
+  store.set('pdd.gLast', u.id); gd.user = u;
+  if (dlg.open && dlg.classList.contains('cloud')) openCloud();
+  await syncNow();
+}
+function signOut() {
+  // 唔用 revoke：會連其他裝置嘅登入一齊取消
+  clearTimeout(gd.timer); gd.setToken(''); gd.user = null; gd.err = ''; gd.last = 0; renderCloud();
+}
+function cloudState() {
+  if (!gd.user) return ['off', '登入 Google Drive'];
+  if (gd.busy) return ['busy', gd.msg || '同步中…'];
+  if (!gd.token) return ['warn', '撳一下繼續同步'];
+  if (gd.err) return ['warn', '同步失敗'];
+  return ['ok', gd.last ? '已同步 ' + fmt(gd.last).slice(11) : '已登入'];
+}
+function renderCloud() {
+  const [cls, text] = cloudState(), b = $('#cloudBtn');
+  b.className = 'ghost cloud ' + cls; b.textContent = text;
+  const n = $('#c_state'); if (n) n.textContent = gd.err ? '同步失敗：' + gd.err : text;
+}
+function openCloud() {
+  dlg.className = 'narrow cloud';
+  const u = gd.user;
+  dlg.innerHTML = `<div class="dlg one"><div><h2>Google Drive 同步</h2>
+    ${u ? `<p>已登入：<b>${esc(u.email)}</b><br><span id="c_state"></span></p>
+      <p class="note">記錄同截圖存喺你 Drive 嘅「拼多多訂單記錄」資料夾。其他裝置登入同一個帳戶就會見到一樣嘅資料。登入大約每小時過期，過期後撳一下就可以繼續。</p>
+      <div class="row"><button class="pri" id="c_sync">${gd.token ? '立即同步' : '繼續同步'}</button>${gd.dir ? `<a class="btn" href="https://drive.google.com/drive/folders/${encodeURIComponent(gd.dir)}" target="_blank" rel="noopener">開 Drive 資料夾</a>` : ''}<button id="c_out">登出</button><button id="c_close">關閉</button></div>
+      <p class="note">登出之後，呢部機嘅資料仍然會保留。Gemini API key 唔會同步，每部機要自己設定。</p>`
+    : `<p class="note">登入之後，所有記錄同截圖會存入你自己嘅 Google Drive，手機同電腦登入同一個帳戶就可以共用。程式只可以睇到自己開嘅檔案，睇唔到你 Drive 其他嘢。</p>
+      ${gd.id ? '<div class="row"><button class="pri" id="c_in">登入 Google Drive</button><button id="c_close">關閉</button></div>' : ''}
+      <details${gd.id ? '' : ' open'}><summary>${gd.id ? '更改 Google 用戶端 ID' : '第一次使用：設定 Google 用戶端 ID'}</summary>
+      <ol class="note">
+        <li>去 <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud</a> 開一個專案，再<a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">啟用 Google Drive API</a>。</li>
+        <li>喺 <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform</a> 填程式名稱同電郵，目標對象揀「外部」，然後喺「目標對象」頁撳「發布應用程式」。</li>
+        <li>喺<a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">「用戶端」</a>建立一個「網頁應用程式」，「已授權的 JavaScript 來源」填 <code>${esc(location.origin)}</code></li>
+        <li>將用戶端 ID 貼喺下面（用戶端 ID 唔係密碼；唔需要用戶端密鑰）。</li>
+      </ol>
+      <form id="c_form" class="fl"><label>用戶端 ID<input id="c_id" autocomplete="off" value="${esc(store.get('pdd.gClient', ''))}" placeholder="…apps.googleusercontent.com"></label>
+      <div class="row"><button type="submit" class="${gd.id ? '' : 'pri'}">儲存</button>${gd.id ? '' : '<button type="button" id="c_close">關閉</button>'}</div></form></details>`}
+  </div></div>`;
+  if (!dlg.open) dlg.showModal();
+  renderCloud();
+  const on = (id, fn) => { const e = $(id); if (e) e.onclick = fn; };
+  on('#c_close', () => dlg.close());
+  on('#c_in', signIn);
+  on('#c_sync', () => gd.token ? syncNow() : signIn());
+  on('#c_out', () => { signOut(); openCloud(); });
+  const form = $('#c_form');
+  if (form) form.onsubmit = e => {
+    e.preventDefault();
+    const v = $('#c_id').value.trim();
+    if (v && !/^[\w-]+\.apps\.googleusercontent\.com$/.test(v)) { toast('用戶端 ID 應該係以 .apps.googleusercontent.com 結尾'); return; }
+    store.set('pdd.gClient', v);
+    if (gd.id) loadGIS().catch(() => {});
+    openCloud();
+  };
+}
+function startCloud() {
+  renderCloud();
+  if (gd.id) loadGIS().catch(() => {});
+  syncNow();
+  const poke = () => { if (document.visibilityState === 'visible') syncNow(); };
+  document.addEventListener('visibilitychange', poke);
+  addEventListener('online', poke);
+  setInterval(poke, 60000);
 }
 function checkKey() {
   const b = $('#banner');
@@ -758,15 +932,27 @@ function checkKey() {
 $('#file').addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
 $('#setBtn').addEventListener('click', openSettings);
 $('#more').addEventListener('click', openMore);
+$('#cloudBtn').addEventListener('click', () => cloudState()[1] === '撳一下繼續同步' ? signIn() : openCloud());
 const dz = $('#drop');
 for (const t of ['dragenter', 'dragover']) addEventListener(t, e => { e.preventDefault(); dz.classList.add('on'); });
 addEventListener('dragleave', e => { if (!e.relatedTarget) dz.classList.remove('on'); });
 addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('on'); addFiles(e.dataTransfer?.files || []); });
 addEventListener('paste', e => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) addFiles(fs); });
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-f],[data-open],[data-retry],[data-clearq],[data-settings],[data-fixno],[data-pdf],[data-locate],[data-fill]');
+  const t = e.target.closest('[data-f],[data-open],[data-retry],[data-clearq],[data-settings],[data-fixno],[data-pdf],[data-locate],[data-fill],[data-arch],[data-bulk]');
   if (!t) return;
   if ('fill' in t.dataset) { fillDates(); return; }
+  if (t.dataset.arch) {
+    const o = st.view.list.find(x => x.no === t.dataset.arch), on = o && !isArch(o);
+    if (o) setArch([o], on).then(() => toast(on ? '已封存，可以喺「已封存」搵返' : '已取消封存')).catch(x => toast('儲存失敗：' + errMsg(x)));
+    return;
+  }
+  if (t.dataset.bulk) {
+    const list = st.view.list.filter(o => pass(o, st.filter)), on = t.dataset.bulk === '1';
+    if (!on && !t.dataset.sure) { t.dataset.sure = 1; t.textContent = `確定取消封存 ${list.length} 張？`; return; }
+    setArch(list, on).then(() => toast(`已${on ? '封存' : '取消封存'} ${list.length} 張訂單`)).catch(x => toast('儲存失敗：' + errMsg(x)));
+    return;
+  }
   if (t.dataset.locate) { locate(t.dataset.locate); return; }
   if (t.dataset.pdf) { exportOnePDF(t.dataset.pdf, t); return; }
   if (t.dataset.fixno) {
@@ -786,6 +972,7 @@ document.addEventListener('change', e => {
 
 /* ---------- boot ---------- */
 render(); checkKey();
-idb.all().then(list => { for (const s of list) st.shots.set(s.id, s); render(); })
-  .catch(() => { $('#banner').textContent = '呢個瀏覽器唔可以儲存資料（可能係私密瀏覽模式），關閉頁面後記錄會消失。'; });
+idb.all().then(list => { for (const s of list) (s.del ? st.tombs : st.shots).set(s.id, s); render(); })
+  .catch(() => { $('#banner').textContent = '呢個瀏覽器唔可以儲存資料（可能係私密瀏覽模式），關閉頁面後記錄會消失。'; })
+  .then(startCloud); // 讀完本機資料先可以同步
 }
