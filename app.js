@@ -12,7 +12,7 @@ const store = {
   set(k, v) { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} }
 };
 // Google 登入用嘅用戶端 ID（公開資料，唔係密鑰）。填咗之後每部機都唔使再設定
-const CLIENT_ID = '';
+const CLIENT_ID = '408716658057-d7r43a05lb5d6gc8fnmhs62hs4hckt7k.apps.googleusercontent.com';
 const cfg = {
   get key() { return store.get('pdd.geminiKey', ''); },
   get model() { return store.get('pdd.geminiModel', MODELS[0]); }
